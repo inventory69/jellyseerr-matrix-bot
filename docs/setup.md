@@ -107,12 +107,34 @@ Click "Save Changes", then "Test" in Jellyseerr. You should see a
 `USER_MAP` in `config.env` maps Jellyseerr usernames to Matrix IDs:
 
 ```
-USER_MAP={"frodo":"@frodo:example.org","dude":"@dude:example.org"}
+USER_MAP='{
+  "frodo": "@frodo:example.org",
+  "dude": "@dude:example.org",
+  "sam": ""
+}'
 ```
 
 When frodo's request becomes available, `@frodo:example.org` gets a real Matrix
-mention (a pill in the message, plus a push). Unmapped users just appear as plain
-text, and the bot logs a warning so you notice new Jellyseerr users.
+mention (a pill in the message, plus a push).
+
+An **unknown** name gets no ping, and the bot says so in the message itself:
+
+```
+Reported by: sauron (⚠ not mapped to Matrix – tell an admin, otherwise no pings arrive there)
+```
+
+That flag matters more than the log warning behind it. Without it the team happily
+answers an issue while the reporter is never notified, and nobody finds out.
+
+An **empty value** (`"sam": ""`) means "known to have no Matrix account": no ping,
+no flag, no log warning. Use it, because a flag you see on every message stops
+being a flag. The bot cannot decide this for you — Jellyseerr usernames and Matrix
+localparts drift apart, and with Jellyfin auth the `email` column is just the
+username again, so there is no reliable way to look someone up.
+
+Single quotes around the JSON let Compose read it across multiple lines and keep it
+from interpolating `$`. Do not put comments between `'{` and `}'` — everything in
+there is part of the value, and a `#` breaks the JSON.
 
 `ADMIN_IDS` is separate on purpose: those Matrix IDs get pinged on every new
 request and new issue, so nothing waits for approval unseen. Being in `USER_MAP`

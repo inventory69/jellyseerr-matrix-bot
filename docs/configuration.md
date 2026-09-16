@@ -18,7 +18,7 @@ Everything is configured through environment variables, usually via `config.env`
 
 | Variable | Meaning |
 |---|---|
-| `USER_MAP` | JSON object mapping Jellyseerr usernames to Matrix IDs for mentions, e.g. `{"frodo":"@frodo:example.org"}`. Default: empty, no user pings. |
+| `USER_MAP` | JSON object mapping Jellyseerr usernames to Matrix IDs for mentions, e.g. `{"frodo":"@frodo:example.org"}`. An **empty value** (`"sam":""`) marks someone as known to have no Matrix account: no ping, no flag, no log warning. A name that is missing entirely is flagged in the message itself. Single-quote the JSON to spread it over several lines. Default: empty, no user pings. |
 | `ADMIN_IDS` | Comma-separated Matrix IDs of the operator team. Pinged on `MEDIA_PENDING`, `ISSUE_CREATED` and `ISSUE_REOPENED`. Default: empty, no team pings. |
 | `JELLYSEERR_URL` | Base URL of your Jellyseerr. Turns titles into links (`/movie/{id}`, `/tv/{id}`) and adds a reply link to issues. Default: empty, plain text. |
 | `BOT_LANG` | Message language, `en` or `de`. Default `en`; unknown values fall back to `en` with a log warning. |

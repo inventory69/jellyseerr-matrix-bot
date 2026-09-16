@@ -34,7 +34,9 @@ running, like Element Web or Desktop, spot the mention themselves either way.
 If mentions don't push at all, check in this order:
 
 1. Is the user in `USER_MAP` (for affected-user pings) or `ADMIN_IDS` (for team
-   pings)? The log warns about unmapped Jellyseerr usernames.
+   pings)? An unknown name is flagged in the message itself, so you usually see
+   this before you reach the log. A name mapped to an **empty value** is silent
+   on purpose — that is how you mark someone who has no Matrix account.
 2. Does the event type ping that user at all? Team pings fire on new requests
    and new issues; user pings fire on approved/declined/available and issue
    updates. Nobody is pinged for their own comment.

@@ -91,6 +91,7 @@ STRINGS = {
         "reported_by": "Reported by",
         "reply": "Reply",
         "reopen": "Reopen",
+        "unmapped": "⚠ not mapped to Matrix – tell an admin, otherwise no pings arrive there",
     },
     "de": {
         "events": {
@@ -125,6 +126,7 @@ STRINGS = {
         "reported_by": "Gemeldet von",
         "reply": "Antworten",
         "reopen": "Wieder öffnen",
+        "unmapped": "⚠ nicht auf Matrix zugeordnet – bitte melden, sonst kommen dort keine Pings an",
     },
 }
 
@@ -260,7 +262,8 @@ def render(
         """Matrix link when mapped - plain text otherwise (plus a log warning)."""
         mxid = user_map.get(username)
         if not mxid:
-            log.warning("No USER_MAP entry for Jellyseerr user %r", username)
+            if username not in user_map:  # empty value = deliberate, not missing
+                log.warning("No USER_MAP entry for Jellyseerr user %r", username)
             return html.escape(username)
         return f'<a href="https://matrix.to/#/{html.escape(mxid)}">{html.escape(username)}</a>'
 
@@ -274,9 +277,14 @@ def render(
 
     if target:
         label = S["reported_by"] if issue else S["requested_by"]
-        lines.append(f"{label}: {target}")
-        footer.append(f"{label} {name_html(target)}")
         mxid = user_map.get(target)
+        # An unknown target gets no ping. Say so IN the message, not just in the
+        # log - otherwise the team answers an issue nobody is notified about.
+        # A USER_MAP entry with an EMPTY value means "known to have no Matrix
+        # account": nothing to map, so stay quiet.
+        gap = "" if target in user_map or ntype not in PING_EVENTS else f" ({S['unmapped']})"
+        lines.append(f"{label}: {target}{gap}")
+        footer.append(f"{label} {name_html(target)}{html.escape(gap)}")
         if mxid and ntype in PING_EVENTS:
             mentions.append(mxid)
 
@@ -475,8 +483,10 @@ async def main():
     client.user_id = user_id
     client.load_store()
     log.info(
-        "Starting as %s / device %s / %d mapped users / team ping to %s",
-        user_id, client.device_id, len(user_map), admin_ids or "nobody",
+        "Starting as %s / device %s / %d mapped users (+%d without Matrix) / team ping to %s",
+        user_id, client.device_id,
+        sum(1 for v in user_map.values() if v), sum(1 for v in user_map.values() if not v),
+        admin_ids or "nobody",
     )
 
     async def on_invite(room: MatrixRoom, event: InviteMemberEvent):
@@ -631,7 +641,7 @@ def selfcheck():
     assert m == team, m
 
     # Unknown user -> no link, no ping, no crash.
-    _, fmt, m = render(
+    body, fmt, m = render(
         {
             "notification_type": "MEDIA_AVAILABLE",
             "subject": "X",
@@ -640,6 +650,20 @@ def selfcheck():
         umap,
     )
     assert "matrix.to" not in fmt and m == []
+    # ...but the silent gap must be VISIBLE, so somebody adds the USER_MAP entry.
+    assert S["unmapped"] in body and S["unmapped"] in fmt, body
+
+    # Known to have no Matrix account (empty value) -> named, no ping, NO hint.
+    body, fmt, m = render(
+        {
+            "notification_type": "MEDIA_AVAILABLE",
+            "subject": "X",
+            "request": {"requestedBy_username": "sam"},
+        },
+        umap | {"sam": ""},
+    )
+    assert "Requested by: sam" in body and m == [], body
+    assert S["unmapped"] not in body and S["unmapped"] not in fmt, body
 
     # Issue comment: the reporter is pinged, the commenter is named.
     body, _, m = render(
@@ -653,6 +677,8 @@ def selfcheck():
         umap,
     )
     assert "The audio is missing" in body and "Reported by: frodo" in body and m == ["@frodo:example.org"]
+    # The commenter is only named, never pinged - so no gap hint on them either.
+    assert S["unmapped"] not in body, body
 
     # Issue type/status localized, affected season/episode, reply link.
     body, fmt, _ = render(

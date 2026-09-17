@@ -365,6 +365,19 @@ def text_content(body, formatted, mentions):
     }
 
 
+def poster_of(payload: dict, ntype: str) -> str | None:
+    """Poster URL for this event, or None.
+
+    Jellyseerr builds the TMDB URL even when the item has no posterPath - the
+    path then lands as the literal string "null" (.../w600_and_h900_bestv2null)
+    and the fetch 404s. That is a normal event, not an error, so it must not
+    reach log.exception (JellyseerrBotErrors fires on a single log.error)."""
+    if ntype in ISSUE_FOLLOWUPS:  # the ISSUE_CREATED card already showed it
+        return None
+    url = payload.get("image") or None
+    return None if url and url.endswith("null") else url
+
+
 async def upload_poster(client: AsyncClient, url: str):
     """Fetch the poster + upload it E2EE-encrypted to the media repo.
     -> (mxc, keys, size, mimetype). Raises on any failure; the caller catches
@@ -515,7 +528,7 @@ async def main():
         out = render(payload, user_map, admin_ids, jellyseerr_url)
         ntype = payload["notification_type"]
         # Poster only on first sight of a media item; issue follow-ups stay compact.
-        poster_url = (payload.get("image") or None) if ntype not in ISSUE_FOLLOWUPS else None
+        poster_url = poster_of(payload, ntype)
         log.info("Sending %s (image=%s)", ntype, poster_url)
         async with lock:  # ponytail: one room, one sender - a global lock is enough
             await send(client, room_id, *out, poster_url=poster_url)
@@ -876,6 +889,15 @@ def selfcheck():
     np = {"notification_type": "MEDIA_APPROVED", "subject": "NoTmdb"}
     assert dedup_seen(recent, "MEDIA_APPROVED", np, 3000.0) is False
     assert dedup_seen(recent, "MEDIA_APPROVED", np, 3000.0) is True
+
+    # Poster URL: Jellyseerr sends the TMDB base + "null" when there is no
+    # posterPath -> must be treated as "no poster", not fetched and logged as error.
+    TMDB = "https://image.tmdb.org/t/p/w600_and_h900_bestv2"
+    assert poster_of({"image": TMDB + "null"}, "MEDIA_AVAILABLE") is None
+    assert poster_of({"image": TMDB + "/abc.jpg"}, "MEDIA_AVAILABLE") == TMDB + "/abc.jpg"
+    assert poster_of({"image": ""}, "MEDIA_AVAILABLE") is None
+    assert poster_of({}, "MEDIA_AVAILABLE") is None
+    assert poster_of({"image": TMDB + "/abc.jpg"}, next(iter(ISSUE_FOLLOWUPS))) is None
 
     print("selfcheck ok")
 

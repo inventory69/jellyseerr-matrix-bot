@@ -30,4 +30,6 @@ runs without mentions, because messages without pings beat no messages.
 
 The bot listens on container port `8080`: `POST /webhook` for Jellyseerr,
 `GET /metrics` for Prometheus. The E2EE store lives in `/data/store` and must
-persist (the compose file mounts a named volume there).
+persist (the compose file mounts a named volume there). It also holds
+`self_signing.key`, the key the bot signs its device with (see
+[troubleshooting](troubleshooting.md#unverified-device-warning-on-the-bots-messages)).

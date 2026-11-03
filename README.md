@@ -30,6 +30,8 @@ Poster and text card are one message, the title links to your Jellyseerr, and
 ## Features
 
 - Works in E2EE rooms, and pushes still arrive in rooms muted to "mentions only"
+- Cross-signs its own device, so clients don't flag its messages as coming from
+  an unverified device
 - Poster and text card in a single message (m.image with caption, MSC2530)
 - `USER_MAP` turns Jellyseerr usernames into Matrix mention pills
 - Team pings on new requests and new issues, so nothing sits unapproved

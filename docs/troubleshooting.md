@@ -10,7 +10,33 @@ sees undecryptable history or session errors.
 If you did lose the store, do a clean cut: log the bot in again (new token + new
 device ID, see [setup.md](setup.md)), update both values in `config.env`, keep the
 new empty store. New messages decrypt fine, old ones stay lost, that's how E2EE
-works.
+works. The new device can't be cross-signed until you reset the identity, see
+the next section.
+
+## Unverified device warning on the bot's messages
+
+On startup the bot signs its device with the account's cross-signing key, so
+Element shows its messages as coming from a device verified by its owner. The
+log says which case applies:
+
+- `Created cross-signing identity` + `Device … is now cross-signed`: first start,
+  the account had no identity yet. The homeserver allows that without a password.
+  Only the self-signing key is kept, as `self_signing.key` in the store.
+- `Device … is cross-signed`: nothing to do.
+- `stays NOT cross-signed … Copy self_signing.key`: the account already has an
+  identity, created by another device. Typical when two instances share one bot
+  account: copy `self_signing.key` from the first instance's store into the
+  second one's (owner `bot`, mode 600) and restart it.
+- The key is gone everywhere (lost store): the identity has to be reset. With
+  Matrix Authentication Service (MAS) an admin allows that for 10 minutes via
+  `POST /_synapse/admin/v1/users/<bot user>/_allow_cross_signing_replacement_without_uia`;
+  restart one instance without `self_signing.key` in that window, then copy its
+  new file to the others. Without MAS, Synapse wants the account password for a
+  reset, which the bot doesn't do.
+
+The bot never replaces an identity on its own when it has a `self_signing.key`
+that doesn't match: it logs an error and keeps sending, just from an unverified
+device.
 
 There is one built-in mitigation you might notice in the logs: after a Megolm
 session rotation the bot waits 6 seconds between distributing the new key and

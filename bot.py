@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Jellyseerr webhook -> E2EE Matrix room. One process: nio sync_forever + aiohttp."""
 import asyncio
+import base64
 import hmac
 import html
 import io
@@ -12,6 +13,7 @@ import time
 from uuid import uuid4
 
 import aiohttp
+import olm
 from aiohttp import web
 from nio import (
     Api,
@@ -445,6 +447,89 @@ async def send(
         log.error("Matrix send failed: %s", resp)
 
 
+SSK_FILE = "self_signing.key"
+
+
+def sign_json(obj: dict, user_id: str, signer) -> dict:
+    """Matrix-sign a key object: canonical JSON without signatures/unsigned.
+    Returns it carrying only the new signature (enough for the upload APIs)."""
+    bare = {k: v for k, v in obj.items() if k not in ("signatures", "unsigned")}
+    sig = signer.sign(Api.to_canonical_json(bare))
+    return {**bare, "signatures": {user_id: {f"ed25519:{signer.public_key}": sig}}}
+
+
+def cs_key(user_id: str, usage: str, signer) -> dict:
+    pub = signer.public_key
+    return {"user_id": user_id, "usage": [usage], "keys": {f"ed25519:{pub}": pub}}
+
+
+async def ensure_cross_signed(client: AsyncClient, store: str) -> bool:
+    """Sign our device with the account's self-signing key, so clients show it as
+    verified by its owner instead of a red shield. nio has no cross-signing, but
+    python-olm can sign. Without a usable local key the bot creates the identity
+    (the server allows that without password only while the account has none)
+    and keeps just the self-signing seed in the store, enough for later devices."""
+    me, dev = client.user_id, client.device_id
+    auth = {"Authorization": f"Bearer {client.access_token}"}
+
+    async def post(path: str, body: dict):
+        resp = await client.send("POST", "/_matrix/client/v3/keys/" + path, json.dumps(body), auth)
+        return resp.status, await resp.json()
+
+    status, keys = await post("query", {"device_keys": {me: [dev]}})
+    if status != 200:
+        raise RuntimeError(f"keys/query: {status} {keys}")
+    ssk_keys = keys.get("self_signing_keys", {}).get(me, {}).get("keys", {})
+    device = keys["device_keys"][me][dev]
+    if set(ssk_keys) & set(device.get("signatures", {}).get(me, {})):
+        log.info("Device %s is cross-signed", dev)
+        return True
+
+    path = os.path.join(store, SSK_FILE)
+    if os.path.exists(path):
+        with open(path) as f:
+            ssk = olm.PkSigning(base64.b64decode(f.read()))
+        if f"ed25519:{ssk.public_key}" not in ssk_keys:
+            # Never replace an identity because of a stale file: during an admin
+            # reset window a second instance would overwrite the fresh one.
+            log.error(
+                "Device %s stays NOT cross-signed: %s does not match the account's "
+                "cross-signing identity. Copy the current one from the instance that "
+                "created it (see README).", dev, SSK_FILE,
+            )
+            return False
+    else:
+        master = olm.PkSigning(olm.PkSigning.generate_seed())
+        seed = olm.PkSigning.generate_seed()
+        ssk = olm.PkSigning(seed)
+        # Seed on disk before the upload: an identity whose key got lost would need a reset.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(base64.b64encode(seed).decode())
+        # ponytail: master seed is dropped and there is no user-signing key - the bot
+        # never verifies anyone or rotates keys. A reset (see README) replaces both.
+        status, body = await post("device_signing/upload", {
+            "master_key": cs_key(me, "master", master),
+            "self_signing_key": sign_json(cs_key(me, "self_signing", ssk), me, master),
+        })
+        if status != 200:
+            os.remove(path)
+            log.error(
+                "Device %s stays NOT cross-signed: the account already has a cross-signing "
+                "identity (HTTP %s). Copy %s from the store of the instance that created "
+                "it, or reset the identity (see README).", dev, status, SSK_FILE,
+            )
+            return False
+        log.info("Created cross-signing identity, self-signing key %s", ssk.public_key)
+
+    status, body = await post("signatures/upload", {me: {dev: sign_json(device, me, ssk)}})
+    if status != 200 or body.get("failures"):
+        log.error("Cross-signing device %s failed: %s %s", dev, status, body)
+        return False
+    log.info("Device %s is now cross-signed", dev)
+    return True
+
+
 def dedup_seen(recent: dict, ntype: str, payload: dict, now: float, ttl: int = DEDUP_TTL) -> bool:
     """True if (ntype, item) was already seen within `ttl` - a Jellyseerr burst
     duplicate to drop. Otherwise records it and returns False. Synchronous,
@@ -518,6 +603,10 @@ async def main():
     if client.should_upload_keys:
         await client.keys_upload()
     await client.sync(timeout=30000, full_state=True)
+    try:
+        await ensure_cross_signed(client, store)
+    except Exception:
+        log.exception("Cross-signing failed, sending anyway (clients show an unverified device)")
     # Join at startup (no-op when already joined); later invites are handled by on_invite.
     await client.join(room_id)
 
@@ -899,6 +988,18 @@ def selfcheck():
     assert poster_of({"image": ""}, "MEDIA_AVAILABLE") is None
     assert poster_of({}, "MEDIA_AVAILABLE") is None
     assert poster_of({"image": TMDB + "/abc.jpg"}, next(iter(ISSUE_FOLLOWUPS))) is None
+
+    # Cross-signing: the signature covers canonical JSON without signatures/unsigned,
+    # verifies with the signer's key, and a key object chain checks out.
+    ssk = olm.PkSigning(olm.PkSigning.generate_seed())
+    dev = {"user_id": "@b:x", "device_id": "D", "keys": {"ed25519:D": "k"},
+           "signatures": {"@b:x": {"ed25519:D": "self"}}, "unsigned": {"name": "n"}}
+    s = sign_json(dev, "@b:x", ssk)
+    assert "unsigned" not in s and list(s["signatures"]["@b:x"]) == [f"ed25519:{ssk.public_key}"], s
+    canon = Api.to_canonical_json({k: v for k, v in dev.items() if k not in ("signatures", "unsigned")})
+    olm.ed25519_verify(ssk.public_key, canon, s["signatures"]["@b:x"][f"ed25519:{ssk.public_key}"])
+    k = cs_key("@b:x", "self_signing", ssk)
+    assert k["keys"] == {f"ed25519:{ssk.public_key}": ssk.public_key} and k["usage"] == ["self_signing"], k
 
     print("selfcheck ok")
 

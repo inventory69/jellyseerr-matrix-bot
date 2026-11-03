@@ -429,7 +429,8 @@ async def send(
             uri, keys, size, mimetype = await upload_poster(client, poster_url)
             inner = image_content(uri, keys, size, mimetype, body, formatted, mentions)
         except Exception:
-            log.exception("Poster upload failed, sending text only")
+            # ponytail: fallback works, so WARNING - a TMDB hiccup must not page (see poster_of)
+            log.warning("Poster upload failed, sending text only", exc_info=True)
     if inner is None:
         inner = text_content(body, formatted, mentions)  # m.mentions ALSO stays inside (client highlight)
     # Encrypt ourselves and attach m.mentions cleartext to the envelope: nio's
